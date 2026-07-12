@@ -1,0 +1,300 @@
+name: Terraform Security CI
+
+# Pull-request gate. Two things run on every PR that touches Terraform, and both
+# are SIMULATION ONLY — nothing is provisioned, no cloud credentials are used,
+# and everything runs on free, open-source tooling:
+#
+#   1. scan  — three independent IaC security scanners run static analysis on the
+#              Terraform: Checkov, tfsec, and Trivy (config mode). Findings are
+#              posted back onto the PR so a reviewer sees exactly what to fix, and
+#              the job FAILS if any scanner reports an issue. This is the
+#              security gate.
+#
+#   2. plan  — fmt + validate + `terraform plan` per environment, with the plan
+#              posted onto the PR for review. `plan` is a dry run: it computes the
+#              change set but applies nothing.
+#
+# The apply gate (manual approval, still only free local/random resources) lives
+# in terraform-plan-apply.yml and never runs from a pull request.
+
+on:
+  pull_request:
+    paths:
+      - "**/*.tf"
+      - "**/*.tfvars"
+      - ".checkov.yaml"
+      - "trivy.yaml"
+      - ".tfsec/**"
+      - ".github/workflows/terraform-ci.yml"
+  push:
+    branches:
+      - main
+    paths:
+      - "**/*.tf"
+      - "**/*.tfvars"
+      - ".checkov.yaml"
+      - "trivy.yaml"
+      - ".tfsec/**"
+      - ".github/workflows/terraform-ci.yml"
+
+permissions:
+  contents: read
+  pull-requests: write
+
+jobs:
+  scan:
+    name: Security scan (Checkov + tfsec + Trivy)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Prepare local tool bin directory
+        # Install every scanner into a user-writable dir on PATH — no sudo, no
+        # system packages, no external service. Keeps the whole job free and
+        # self-contained.
+        run: |
+          mkdir -p "$HOME/.local/bin"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+
+      # --- Checkov (Python, free/OSS) -------------------------------------
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install Checkov
+        # `~=3.2` pins to the 3.2.x series (a known-good, compatible release
+        # range) while still picking up patch fixes. Bump deliberately.
+        run: pip3 install "checkov~=3.2"
+
+      - name: Run Checkov
+        id: checkov
+        # Config lives in .checkov.yaml; here we pass the target dir and output.
+        # Checkov exits non-zero when it finds a failing check.
+        run: checkov -d . --output cli | tee checkov.txt
+        continue-on-error: true
+
+      # --- tfsec (Go binary, free/OSS) ------------------------------------
+      - name: Install tfsec
+        env:
+          # Used only to avoid unauthenticated GitHub API rate limits when
+          # resolving the latest release tag.
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          tag="$(curl -sSL -H "Authorization: Bearer $GITHUB_TOKEN" \
+            https://api.github.com/repos/aquasecurity/tfsec/releases/latest \
+            | grep -oP '"tag_name": "\K[^"]+')"
+          echo "Installing tfsec ${tag}"
+          curl -sSL -o "$HOME/.local/bin/tfsec" \
+            "https://github.com/aquasecurity/tfsec/releases/download/${tag}/tfsec-linux-amd64"
+          chmod +x "$HOME/.local/bin/tfsec"
+          tfsec --version
+
+      - name: Run tfsec
+        id: tfsec
+        # Reads .tfsec/config.yml automatically. Exits non-zero on findings.
+        run: tfsec . --no-color --concise-output | tee tfsec.txt
+        continue-on-error: true
+
+      # --- Trivy (Go binary, free/OSS) ------------------------------------
+      - name: Install Trivy
+        run: |
+          curl -sfL https://raw.githubusercontent.com/aquasecurity/trivy/main/contrib/install.sh \
+            | sh -s -- -b "$HOME/.local/bin"
+          trivy --version
+
+      - name: Run Trivy config scan
+        id: trivy
+        # Reads trivy.yaml automatically. `--exit-code 1` makes findings fail.
+        run: trivy config . --no-progress --exit-code 1 | tee trivy.txt
+        continue-on-error: true
+
+      # --- Report + gate --------------------------------------------------
+      - name: Write scan results to job summary
+        if: always()
+        run: |
+          {
+            echo "## Terraform security scan results"
+            echo ""
+            echo "### Checkov (${{ steps.checkov.outcome }})"
+            echo '```'
+            if [ -s checkov.txt ]; then cat checkov.txt; else echo "No output."; fi
+            echo '```'
+            echo ""
+            echo "### tfsec (${{ steps.tfsec.outcome }})"
+            echo '```'
+            if [ -s tfsec.txt ]; then cat tfsec.txt; else echo "No output."; fi
+            echo '```'
+            echo ""
+            echo "### Trivy (${{ steps.trivy.outcome }})"
+            echo '```'
+            if [ -s trivy.txt ]; then cat trivy.txt; else echo "No output."; fi
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Comment scan results on pull request
+        if: always() && github.event_name == 'pull_request'
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const fs = require('fs');
+            const read = (f) => {
+              try { return fs.readFileSync(f, 'utf8').trim(); } catch { return ''; }
+            };
+            const checkov = read('checkov.txt');
+            const tfsec = read('tfsec.txt');
+            const trivy = read('trivy.txt');
+            const outcomes = {
+              checkov: '${{ steps.checkov.outcome }}',
+              tfsec: '${{ steps.tfsec.outcome }}',
+              trivy: '${{ steps.trivy.outcome }}',
+            };
+            const passed = Object.values(outcomes).every((o) => o === 'success');
+            const status = passed ? '✅ passed' : '❌ issues found';
+            const marker = '<!-- terraform-security-scan -->';
+            const clip = (s, n) => (s.length > n ? s.slice(0, n) + '\n... (truncated, see job summary)' : s);
+            const section = (title, outcome, text, lang) => [
+              `<details${outcome === 'failure' ? ' open' : ''}><summary>${title} — <strong>${outcome}</strong></summary>`,
+              '',
+              '```' + (lang || ''),
+              clip(text || 'No issues found.', 25000),
+              '```',
+              '</details>',
+              '',
+            ].join('\n');
+            const body = [
+              marker,
+              `### Terraform security scan — ${status}`,
+              '',
+              `- **Checkov**: ${outcomes.checkov}`,
+              `- **tfsec**: ${outcomes.tfsec}`,
+              `- **Trivy**: ${outcomes.trivy}`,
+              '',
+              section('Checkov', outcomes.checkov, checkov),
+              section('tfsec', outcomes.tfsec, tfsec),
+              section('Trivy', outcomes.trivy, trivy),
+            ].join('\n');
+
+            const { data: comments } = await github.rest.issues.listComments({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              issue_number: context.issue.number,
+            });
+            const existing = comments.find((c) => c.body && c.body.includes(marker));
+            if (existing) {
+              await github.rest.issues.updateComment({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                comment_id: existing.id,
+                body,
+              });
+            } else {
+              await github.rest.issues.createComment({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                issue_number: context.issue.number,
+                body,
+              });
+            }
+
+      - name: Fail if any scanner found issues
+        # Gate the PR: any Checkov / tfsec / Trivy finding blocks the check, but
+        # only after the results have been posted for the reviewer above.
+        if: steps.checkov.outcome == 'failure' || steps.tfsec.outcome == 'failure' || steps.trivy.outcome == 'failure'
+        run: |
+          echo "::error::Security scan found issues — see the PR comment and job summary." >&2
+          exit 1
+
+  plan:
+    name: Validate and plan (${{ matrix.environment }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        environment: [dev, prod]
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Terraform
+        uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: 1.8.5
+          terraform_wrapper: false
+
+      - name: Terraform format check
+        run: terraform fmt -check -recursive
+
+      - name: Terraform init
+        working-directory: environments/${{ matrix.environment }}
+        run: terraform init -backend=false
+
+      - name: Terraform validate
+        working-directory: environments/${{ matrix.environment }}
+        run: terraform validate
+
+      - name: Terraform plan
+        id: plan
+        # `plan` is a simulation only — it computes the change set and applies
+        # nothing. No cloud credentials, no cost.
+        working-directory: environments/${{ matrix.environment }}
+        run: terraform plan -var-file="terraform.tfvars" -no-color | tee plan.txt
+
+      - name: Write plan to job summary
+        if: always()
+        working-directory: environments/${{ matrix.environment }}
+        run: |
+          {
+            echo "## Terraform plan — \`${{ matrix.environment }}\`"
+            echo ""
+            echo '```hcl'
+            cat plan.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Comment plan on pull request
+        if: github.event_name == 'pull_request'
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const fs = require('fs');
+            const env = '${{ matrix.environment }}';
+            const plan = fs.readFileSync(`environments/${env}/plan.txt`, 'utf8');
+            const marker = `<!-- terraform-plan:${env} -->`;
+            const truncated = plan.length > 60000
+              ? plan.slice(0, 60000) + '\n... (truncated, see job summary for full plan)'
+              : plan;
+            const body = [
+              marker,
+              `### Terraform plan — \`${env}\` (simulation)`,
+              '',
+              'Dry run — nothing is applied. Review the proposed changes here.',
+              '',
+              '```hcl',
+              truncated,
+              '```',
+            ].join('\n');
+
+            const { data: comments } = await github.rest.issues.listComments({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              issue_number: context.issue.number,
+            });
+            const existing = comments.find((c) => c.body && c.body.includes(marker));
+            if (existing) {
+              await github.rest.issues.updateComment({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                comment_id: existing.id,
+                body,
+              });
+            } else {
+              await github.rest.issues.createComment({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                issue_number: context.issue.number,
+                body,
+              });
+            }

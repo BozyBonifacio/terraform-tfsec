@@ -1,0 +1,26 @@
+# Checkov configuration.
+# https://www.checkov.io/2.Basics/CLI%20Command%20Reference.html
+#
+# Checkov is a free, open-source static analysis tool for infrastructure as code.
+# It ships with a large library of built-in policies (CIS, AWS/Azure/GCP best
+# practice, secrets, etc.). This config keeps the run focused and reproducible;
+# CLI flags in the workflow provide the directory and output format.
+
+# Only scan Terraform (this repo is Terraform-only). Add more frameworks here if
+# you introduce Dockerfiles, Kubernetes manifests, etc.
+framework:
+  - terraform
+
+# Do not reach out to the registry for external modules — keeps the scan fully
+# offline, fast, and free (no network dependency, no rate limits).
+download-external-modules: false
+
+# Compact, quiet output that reads well in a PR comment and job summary.
+compact: true
+quiet: true
+
+# Example: silence a specific check once you've reviewed and accepted the risk.
+# Documented suppressions belong here (or inline via `# checkov:skip=`), so the
+# gate stays meaningful.
+# skip-check:
+#   - CKV_AWS_18   # S3 access logging — example only

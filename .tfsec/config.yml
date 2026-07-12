@@ -1,0 +1,15 @@
+# tfsec configuration.
+# https://aquasecurity.github.io/tfsec/latest/guides/configuration/config/
+#
+# tfsec is a free, open-source static analysis security scanner for Terraform.
+# tfsec reads this file automatically when run from the repo root. Note that
+# tfsec is in maintenance mode (its checks have moved into Trivy); it is included
+# here as a third, independent perspective alongside Checkov and Trivy.
+
+# Report findings from LOW severity upward.
+minimum_severity: LOW
+
+# Example: accept a specific finding after review. Keep the list documented so
+# the gate stays trustworthy.
+# exclude:
+#   - aws-s3-enable-bucket-logging   # example only

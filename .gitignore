@@ -1,0 +1,19 @@
+.terraform/
+*.tfstate
+*.tfstate.*
+*.tfplan
+tfplan
+plan.txt
+checkov.txt
+tfsec.txt
+trivy.txt
+*.sarif
+crash.log
+crash.*.log
+.terraform.lock.hcl
+*.auto.tfvars
+*.local
+.DS_Store
+
+# Generated demo artifacts
+generated/

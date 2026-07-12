@@ -1,0 +1,116 @@
+name: Terraform Plan, Review and Apply
+
+# Three-stage pipeline, triggered MANUALLY only (workflow_dispatch) — never from
+# a pull request, so PRs stay simulation-only:
+#   1. plan     — generate a saved plan file and a human-readable summary.
+#   2. approval — pause for a human to review the plan and approve (or reject).
+#   3. apply    — apply the EXACT plan that was reviewed (terraform apply tfplan).
+#
+# This demo uses only the free `random` and `local` providers, so even `apply`
+# creates no cloud resources and costs nothing — it just writes a local JSON
+# metadata file on the runner.
+#
+# The approval stage is enforced by a GitHub Environment protection rule
+# ("Required reviewers"). When the apply job targets an environment that has
+# required reviewers configured, GitHub holds the job in a "Waiting" state and
+# sends the reviewers an approval request. Nothing applies until someone approves.
+#
+# Setup (one-time, per environment):
+#   Settings -> Environments -> New environment ("dev" / "prod")
+#     -> Required reviewers -> add yourself / your team -> Save.
+# See docs/PROCESS.md for the full walkthrough.
+
+on:
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: "Environment to plan and apply"
+        required: true
+        default: "dev"
+        type: choice
+        options:
+          - dev
+          - prod
+
+permissions:
+  contents: read
+
+jobs:
+  plan:
+    name: Plan (${{ inputs.environment }})
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Terraform
+        uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: 1.8.5
+          terraform_wrapper: false
+
+      - name: Terraform init
+        working-directory: environments/${{ inputs.environment }}
+        run: terraform init -backend=false
+
+      - name: Terraform plan
+        working-directory: environments/${{ inputs.environment }}
+        run: terraform plan -var-file="terraform.tfvars" -out=tfplan -no-color
+
+      - name: Render plan summary
+        working-directory: environments/${{ inputs.environment }}
+        run: |
+          {
+            echo "## Plan awaiting approval — \`${{ inputs.environment }}\`"
+            echo ""
+            echo "A reviewer must approve the **apply** job before these changes are applied."
+            echo ""
+            echo '```hcl'
+            terraform show -no-color tfplan
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload saved plan
+        uses: actions/upload-artifact@v4
+        with:
+          # The saved plan is the contract between review and apply: the apply job
+          # consumes this exact file, so reviewers approve precisely what runs.
+          name: tfplan-${{ inputs.environment }}
+          path: |
+            environments/${{ inputs.environment }}/tfplan
+            environments/${{ inputs.environment }}/.terraform.lock.hcl
+          retention-days: 5
+          if-no-files-found: error
+
+  apply:
+    name: Apply (${{ inputs.environment }})
+    needs: plan
+    runs-on: ubuntu-latest
+    # APPROVAL GATE. This environment must have "Required reviewers" configured.
+    # GitHub pauses the job here until a reviewer approves the deployment.
+    environment: ${{ inputs.environment }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Terraform
+        uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: 1.8.5
+          terraform_wrapper: false
+
+      - name: Download saved plan
+        uses: actions/download-artifact@v4
+        with:
+          name: tfplan-${{ inputs.environment }}
+          path: environments/${{ inputs.environment }}
+
+      - name: Terraform init
+        working-directory: environments/${{ inputs.environment }}
+        run: terraform init -backend=false
+
+      - name: Terraform apply (reviewed plan)
+        working-directory: environments/${{ inputs.environment }}
+        # Apply the saved plan file produced in the plan job — no re-planning, so
+        # what was reviewed and approved is exactly what is applied.
+        run: terraform apply -no-color tfplan

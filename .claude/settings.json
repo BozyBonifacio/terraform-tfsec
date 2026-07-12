@@ -1,0 +1,25 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(command -v terraform)",
+      "Bash(command -v checkov)",
+      "Bash(command -v tfsec)",
+      "Bash(command -v trivy)",
+      "Bash(checkov --version)",
+      "Bash(tfsec --version)",
+      "Bash(trivy --version)",
+      "Bash(checkov -d . *)",
+      "Bash(tfsec . *)",
+      "Bash(trivy config . *)",
+      "Bash(terraform -chdir=environments/dev init -backend=false)",
+      "Bash(terraform -chdir=environments/dev validate)",
+      "Bash(terraform -chdir=environments/dev plan -var-file=terraform.tfvars -no-color)",
+      "Bash(terraform -chdir=environments/prod init -backend=false)",
+      "Bash(terraform -chdir=environments/prod validate)",
+      "Bash(terraform -chdir=environments/prod plan -var-file=terraform.tfvars -no-color)",
+      "Bash(git commit -q -m ' *)",
+      "Bash(python -c ' *)",
+      "Bash(python -m pip install pyyaml -q)"
+    ]
+  }
+}

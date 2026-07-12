@@ -1,0 +1,24 @@
+# Trivy configuration.
+# https://trivy.dev/latest/docs/references/configuration/config-file/
+#
+# Trivy is a free, open-source, all-in-one scanner from Aqua Security. Here it is
+# used in "config" mode to scan Terraform for misconfigurations (the same engine
+# that now supersedes tfsec). Trivy reads this file automatically from the repo
+# root; the workflow passes the target directory and exit code on the CLI.
+
+# Restrict to misconfiguration scanning (IaC). We are not scanning container
+# images or dependencies here, so this keeps runs fast and focused.
+scan:
+  scanners:
+    - misconfig
+
+# Report everything from LOW upward so nothing is hidden in the demo.
+severity:
+  - LOW
+  - MEDIUM
+  - HIGH
+  - CRITICAL
+
+misconfiguration:
+  # Only show failing checks in output (keeps the PR comment readable).
+  include-non-failures: false
